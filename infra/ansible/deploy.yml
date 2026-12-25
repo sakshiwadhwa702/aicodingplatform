@@ -1,0 +1,78 @@
+---
+- name: Configure AWS Ubuntu Server and Deploy Saturn.ai via Docker Compose
+  hosts: saturn_servers
+  become: true
+
+  vars:
+    app_dir: /opt/saturn-ai
+    repo_url: "https://github.com/YOUR_GITHUB_USERNAME/saturn-ai.git"
+    repo_branch: "main"
+    gemini_api_key: "{{ lookup('env', 'GEMINI_API_KEY') | default('', true) }}"
+    github_token: "{{ lookup('env', 'GITHUB_TOKEN') | default('', true) }}"
+    postgres_user: "saturn"
+    postgres_password: "{{ lookup('env', 'POSTGRES_PASSWORD') | default('saturn_secret', true) }}"
+    postgres_db: "saturn_ai"
+
+  tasks:
+    - name: Update apt package cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install Docker, Docker Compose v2, Git, and Curl
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+          - git
+          - curl
+        state: present
+
+    - name: Ensure Docker daemon is running and enabled on boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Clone or update Saturn.ai repository
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_dir }}"
+        version: "{{ repo_branch }}"
+        force: true
+
+    - name: Write production .env file
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/.env"
+        mode: "0600"
+        content: |
+          POSTGRES_USER={{ postgres_user }}
+          POSTGRES_PASSWORD={{ postgres_password }}
+          POSTGRES_DB={{ postgres_db }}
+          GEMINI_API_KEY={{ gemini_api_key }}
+          GITHUB_TOKEN={{ github_token }}
+          CORS_ORIGINS=*
+          SATURN_FASTAPI_URL=http://backend:8000
+
+    - name: Build and start Postgres, FastAPI backend, and Next.js frontend
+      ansible.builtin.command:
+        cmd: docker compose up -d --build
+        chdir: "{{ app_dir }}"
+
+    - name: Wait for FastAPI /health endpoint to become healthy
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8000/health"
+        status_code: 200
+      register: backend_health
+      retries: 15
+      delay: 5
+      until: backend_health.status == 200
+
+    - name: Verify Next.js frontend responds on port 3000
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:3000/"
+        status_code: 200
+      register: frontend_health
+      retries: 10
+      delay: 4
+      until: frontend_health.status == 200

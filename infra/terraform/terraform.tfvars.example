@@ -1,0 +1,5 @@
+aws_region    = "ap-south-1"
+project_name  = "saturn-ai"
+instance_type = "t3.small"
+ec2_key_name  = "your-aws-keypair-name"
+enable_rds    = false

@@ -1,0 +1,120 @@
+name: Saturn.ai Full DevOps CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  backend-tests:
+    name: FastAPI + AST + ML/RAG Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 20 (for JS/TS execution sandbox)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install backend dependencies
+        run: pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Seed database & run pytest suite
+        run: |
+          python backend/seed_db.py
+          python -m pytest backend/tests -v
+
+  frontend-build:
+    name: Next.js Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies & build
+        run: |
+          npm ci --prefer-offline || npm install
+          npm run build
+
+  infra-validate:
+    name: Terraform & Ansible IaC Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.5"
+
+      - name: Validate Terraform configuration
+        working-directory: infra/terraform
+        run: |
+          terraform init -backend=false
+          terraform validate
+          terraform fmt -check -recursive
+
+      - name: Set up Python & Ansible
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate Ansible Playbook Syntax
+        run: |
+          pip install --no-cache-dir ansible-core
+          ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook -i infra/ansible/inventory.ini.example infra/ansible/deploy.yml --syntax-check
+
+  docker-build:
+    name: Verify Multi-Stage Docker Images
+    runs-on: ubuntu-latest
+    needs: [backend-tests, frontend-build, infra-validate]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Validate docker-compose configuration
+        run: docker compose -f docker-compose.yml config --quiet
+
+      - name: Build backend & frontend images
+        run: |
+          docker build -f Dockerfile.backend -t saturn-backend:ci .
+          docker build -f Dockerfile.frontend -t saturn-frontend:ci .
+
+  deploy-aws:
+    name: Automated AWS Deploy via Ansible (Optional Secrets)
+    runs-on: ubuntu-latest
+    needs: [docker-build]
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_AWS_DEPLOY == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ansible & run deploy playbook
+        env:
+          ANSIBLE_HOST_KEY_CHECKING: "False"
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.PAT_GITHUB_TOKEN }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+        run: |
+          pip install --no-cache-dir ansible-core
+          mkdir -p ~/.ssh
+          echo "${{ secrets.AWS_SSH_PRIVATE_KEY }}" > ~/.ssh/aws_deploy_key.pem
+          chmod 600 ~/.ssh/aws_deploy_key.pem
+          echo "[saturn_servers]" > /tmp/inv.ini
+          echo "${{ secrets.AWS_HOST_IP }} ansible_user=ubuntu ansible_ssh_private_key_file=~/.ssh/aws_deploy_key.pem" >> /tmp/inv.ini
+          ansible-playbook -i /tmp/inv.ini infra/ansible/deploy.yml \
+            -e "repo_url=${{ github.server_url }}/${{ github.repository }}.git"

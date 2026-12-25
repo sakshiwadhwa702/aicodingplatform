@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: saturn-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-saturn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-saturn_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-saturn_ai}
+    ports:
+      - "5432:5432"
+    volumes:
+      - saturn_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-saturn} -d ${POSTGRES_DB:-saturn_ai}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: saturn-backend
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-saturn}:${POSTGRES_PASSWORD:-saturn_secret}@postgres:5432/${POSTGRES_DB:-saturn_ai}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: saturn-frontend
+    environment:
+      SATURN_FASTAPI_URL: http://backend:8000
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  saturn_pgdata:

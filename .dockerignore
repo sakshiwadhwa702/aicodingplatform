@@ -1,0 +1,11 @@
+node_modules
+.next
+.git
+__pycache__
+*.pyc
+.pytest_cache
+backend/saturn_dsa.db
+backend/__pycache__
+backend/.pytest_cache
+.env
+.env.local
